@@ -1,0 +1,74 @@
+name: Build CodexKit iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-ipa:
+    name: Build unsigned CodexKitIOSDemo IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+
+    steps:
+      - name: Check out CodexKit
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned CodexKitIOSDemo app and package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          xcodebuild \
+            -project DemoApp/CodexKitDemo.xcodeproj \
+            -scheme CodexKitIOSDemo \
+            -configuration Release \
+            -arch arm64 \
+            -sdk iphoneos \
+            -derivedDataPath "$GITHUB_WORKSPACE/artifacts/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            TARGETED_DEVICE_FAMILY="1,2" \
+            build
+
+          app_path="$(find artifacts/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app_path"
+          echo "Built app: $app_path"
+          plutil -p "$app_path/Info.plist" | grep -A 5 UIDeviceFamily || true
+
+          stage="$GITHUB_WORKSPACE/artifacts/ipa-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/Payload"
+          ditto "$app_path" "$stage/Payload/$(basename "$app_path")"
+          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/artifacts/CodexKitIOSDemo-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/artifacts/CodexKitIOSDemo-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: CodexKitIOSDemo-unsigned-IPA
+          path: artifacts/CodexKitIOSDemo-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish GitHub Release with IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="ios-ipa-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            artifacts/CodexKitIOSDemo-unsigned.ipa \
+            --title "CodexKit iOS Demo Unsigned IPA #${GITHUB_RUN_NUMBER}" \
+            --notes "Unsigned iOS/iPadOS IPA built from timazed/CodexKit commit ${GITHUB_SHA} (scheme: CodexKitIOSDemo). Sign with SideStore / AltStore / Sideloadly / TrollStore."
